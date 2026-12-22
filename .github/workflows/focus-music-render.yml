@@ -1,0 +1,146 @@
+name: Focus Music render
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/focus-music-render.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Download licensed Focus playlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audio output
+          cat > audio/urls.txt <<'URLS'
+          https://purrplecat-audio.pages.dev/audio/multiverse/08-planetary-alignment.mp3
+          https://purrplecat-audio.pages.dev/audio/now-or-never/06-trying-something-new.mp3
+          https://purrplecat-audio.pages.dev/audio/tranquil-trails/04-changes.mp3
+          https://purrplecat-audio.pages.dev/audio/city-nights-2/06-exploration.mp3
+          https://purrplecat-audio.pages.dev/audio/multiverse-2/06-nexus.mp3
+          https://purrplecat-audio.pages.dev/audio/just-relax/08-the-golden-ratio.mp3
+          https://purrplecat-audio.pages.dev/audio/city-nights-3/04-corner-store.mp3
+          https://purrplecat-audio.pages.dev/audio/nostalgia-and-moving-on/05-turtle-sandbox.mp3
+          https://purrplecat-audio.pages.dev/audio/tranquil-trails/01-serenity-now.mp3
+          https://purrplecat-audio.pages.dev/audio/nostalgia-and-moving-on/03-loading-screen.mp3
+          https://purrplecat-audio.pages.dev/audio/night-train/02-passing-time.mp3
+          https://purrplecat-audio.pages.dev/audio/tranquil-trails/07-verdant.mp3
+          https://purrplecat-audio.pages.dev/audio/mellow-skies/06-moving-landscapes.mp3
+          https://purrplecat-audio.pages.dev/audio/city-nights/09-time-to-think.mp3
+          https://purrplecat-audio.pages.dev/audio/sea-of-stars-2/05-elevated.mp3
+          https://purrplecat-audio.pages.dev/audio/tranquil-trails/05-cool-breeze.mp3
+          https://purrplecat-audio.pages.dev/audio/city-nights-3/03-window-seat.mp3
+          https://purrplecat-audio.pages.dev/audio/tranquil-trails/02-under-the-canopy.mp3
+          https://purrplecat-audio.pages.dev/audio/now-or-never/01-squeaky-computer-chair.mp3
+          https://purrplecat-audio.pages.dev/audio/multiverse/06-stasis.mp3
+          https://purrplecat-audio.pages.dev/audio/mellow-skies/07-going-with-the-flow.mp3
+          https://purrplecat-audio.pages.dev/audio/tranquil-trails/06-lush.mp3
+          URLS
+          n=0
+          while IFS= read -r url; do
+            n=$((n + 1))
+            file=$(printf 'audio/%02d.mp3' "$n")
+            echo "Downloading track $n/22"
+            curl --fail --location --retry 4 --retry-all-errors --connect-timeout 30 "$url" -o "$file"
+            test -s "$file"
+          done < audio/urls.txt
+          test "$n" -eq 22
+          du -sh audio
+
+      - name: Download and prepare monochrome photograph
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 30 "https://images.unsplash.com/photo-1615788237268-5bd2148d2b10?auto=format&fit=crop&fm=jpg&ixlib=rb-4.1.0&q=75&w=3000" -o background-original.jpg
+          ffmpeg -hide_banner -loglevel error -y -i background-original.jpg -vf "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,eq=saturation=0:contrast=1.10:brightness=-0.025" -frames:v 1 background-bw.jpg
+          ffmpeg -hide_banner -loglevel error -y -i background-bw.jpg -vf "scale=1280:720,drawbox=x=0:y=500:w=1280:h=220:color=black@0.22:t=fill,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='FOCUS MUSIC':fontcolor=white:fontsize=58:x=70:y=545,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='INSTRUMENTAL  /  DEEP WORK':fontcolor=white@0.85:fontsize=22:x=74:y=620" -frames:v 1 output/Focus_Music_Thumbnail_1280x720.jpg
+
+      - name: Join the 22 tracks in playlist order
+        shell: bash
+        run: |
+          set -euo pipefail
+          : > audio/concat.txt
+          for f in audio/[0-9][0-9].mp3; do
+            printf "file '%s/%s'\n" "$PWD" "$f" >> audio/concat.txt
+          done
+          ffmpeg -hide_banner -loglevel error -y -f concat -safe 0 -i audio/concat.txt -c:a aac -b:a 192k -ar 48000 audio/focus-playlist.m4a
+          duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 audio/focus-playlist.m4a)
+          main_duration=$(awk -v d="$duration" 'BEGIN { printf "%.3f", d - 5 }')
+          echo "AUDIO_DURATION=$duration" >> "$GITHUB_ENV"
+          echo "MAIN_DURATION=$main_duration" >> "$GITHUB_ENV"
+          echo "Playlist duration: $duration seconds"
+
+      - name: Render intro, still-image video and final MP4
+        run: |
+          set -euo pipefail
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "color=c=black:s=1920x1080:r=30:d=5" -vf "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='FOCUS MUSIC':fontcolor=white:fontsize=84:x=(w-text_w)/2:y=(h-text_h)/2-24:alpha='if(lt(t,1),t,if(gt(t,4),5-t,1))',drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='DEEP FOCUS SESSION':fontcolor=white@0.68:fontsize=29:x=(w-text_w)/2:y=(h-text_h)/2+75:alpha='if(lt(t,1),t,if(gt(t,4),5-t,1))',format=yuv420p" -an -c:v libx264 -preset veryfast -crf 21 -r 30 -pix_fmt yuv420p intro.mp4
+          ffmpeg -hide_banner -loglevel error -y -loop 1 -framerate 30 -i background-bw.jpg -t "$MAIN_DURATION" -vf "scale=1920:1080,format=yuv420p" -an -c:v libx264 -preset veryfast -crf 25 -r 30 -pix_fmt yuv420p main.mp4
+          printf "file '%s/intro.mp4'\nfile '%s/main.mp4'\n" "$PWD" "$PWD" > video-concat.txt
+          ffmpeg -hide_banner -loglevel error -y -f concat -safe 0 -i video-concat.txt -i audio/focus-playlist.m4a -map 0:v:0 -map 1:a:0 -c:v copy -c:a copy -shortest -movflags +faststart -metadata title="Focus Music — Steady Instrumental Lo-fi for Deep Work" -metadata artist="Focus Music" -metadata album="Focus Sessions" output/Focus_Music_One_Hour.mp4
+
+      - name: Write credits and verify media
+        run: |
+          cat > output/YouTube_Description.txt <<'EOF'
+          Focus Music — steady instrumental music for studying, coding, reading and deep work.
+          No vocals. A short animated opening followed by one monochrome photograph.
+
+          MUSIC CREDIT
+          Music by Purrple Cat (purrplecat.com), licensed under CC BY 4.0:
+          https://creativecommons.org/licenses/by/4.0/
+
+          The 22 tracks are joined in the original Vibe Songs Focus playlist order. No pitch, speed or remix changes were made.
+
+          PHOTO CREDIT
+          Photo by Nubelson Fernandes via Unsplash:
+          https://unsplash.com/photos/black-and-gray-headphones-on-brown-wooden-table-17rSt_Qso-s
+
+          TRACKLIST
+          00:00 Planetary Alignment
+          03:01 Trying Something New
+          05:51 Changes
+          09:07 Exploration
+          11:17 Nexus
+          14:06 The Golden Ratio
+          15:41 Corner Store
+          18:35 Turtle Sandbox
+          21:19 Serenity Now
+          24:14 Loading Screen
+          26:49 Passing Time
+          29:35 Verdant
+          32:55 Moving Landscapes
+          36:10 Time to Think
+          39:09 Elevated
+          42:49 Cool Breeze
+          45:10 Window Seat
+          47:56 Under the Canopy
+          51:17 Squeaky Computer Chair
+          53:42 Stasis
+          56:11 Going With the Flow
+          59:30 Lush
+          EOF
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,codec_type,width,height -of json output/Focus_Music_One_Hour.mp4 | tee output/Verification.json
+          test -s output/Focus_Music_One_Hour.mp4
+          test -s output/Focus_Music_Thumbnail_1280x720.jpg
+          test -s output/YouTube_Description.txt
+
+      - name: Upload final package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Focus_Music_Release
+          path: output/
+          retention-days: 1
